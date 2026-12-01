@@ -828,7 +828,16 @@ const firebaseConfig = {
 firebase.initializeApp(firebaseConfig);
 const db = firebase.firestore();
 
-const ROLES = ['Bartender','Bachera','Logística','Producción','Limpieza','Otro'];
+const ROLES = ['Bartender','Bachera','Logística','Producción','Limpieza','Otro','Barman','Barback','Runner','Bacha'];
+// Puestos nuevos: mientras no tengan tarifa propia cargada, arrancan con la del puesto equivalente (editable en Administradores → Tarifas)
+const ROL_EQUIVALENTE = { Barman:'Bartender', Barback:'Logística', Runner:'Logística', Bacha:'Bachera' };
+function sembrarTarifasRolesNuevos(){
+  Object.keys(ROL_EQUIVALENTE).forEach(r=>{
+    const eq = ROL_EQUIVALENTE[r];
+    if(state.tarifas && state.tarifas[r]===undefined && state.tarifas[eq]!==undefined) state.tarifas[r] = state.tarifas[eq];
+    if(state.tarifasFueraAsuncion && state.tarifasFueraAsuncion[r]===undefined && state.tarifasFueraAsuncion[eq]!==undefined) state.tarifasFueraAsuncion[r] = state.tarifasFueraAsuncion[eq];
+  });
+}
 function todosLosRoles(){ return ROLES.concat(state.rolesExtra||[]); }
 const TIPOS_TRABAJO = ['Logística','Limpieza','Producción'];
 const ACCIONES_LOG_LIMITE = 500;
@@ -1087,7 +1096,7 @@ function waRecordatorioEvento(ev){
   if((ev.tragosConAlcohol||[]).length>0) txt += `Tragos con alcohol: ${ev.tragosConAlcohol.map(t=>t.cantidad).reduce((a,b)=>a+b,0)} en total\n`;
   if((ev.tragosSinAlcohol||[]).length>0) txt += `Tragos sin alcohol: ${ev.tragosSinAlcohol.map(t=>t.cantidad).reduce((a,b)=>a+b,0)} en total\n`;
   if(ev.tragos) txt += `Notas de tragos: ${ev.tragos}\n`;
-  const nombresPersonal = (ev.personalAsignado||[]).map(pid=>{ const p = personaDe(pid); return p?p.nombre:null; }).filter(Boolean);
+  const nombresPersonal = (ev.personalAsignado||[]).map(pid=>{ const p = personaDe(pid); return p ? p.nombre+(rolEnEvento(ev,pid)?' ('+rolEnEvento(ev,pid)+')':'') : null; }).filter(Boolean);
   if(nombresPersonal.length>0) txt += `Personal asignado: ${nombresPersonal.join(', ')}\n`;
   if(ev.observaciones) txt += `Observaciones: ${ev.observaciones}\n`;
   return txt.trim();
@@ -1123,6 +1132,7 @@ async function loadState(intentoNro){
       state.log = parsed.log || [];
       state.tarifas = parsed.tarifas || {};
       state.tarifasFueraAsuncion = parsed.tarifasFueraAsuncion || {};
+      sembrarTarifasRolesNuevos();
       state.cajas = parsed.cajas || [];
       state.recetario = parsed.recetario || [];
       state.cobros = parsed.cobros || [];
@@ -1241,7 +1251,14 @@ function pushLog(actor, accion, detalle){
   if(state.log.length > ACCIONES_LOG_LIMITE) state.log = state.log.slice(0, ACCIONES_LOG_LIMITE);
 }
 
-const HORA_ADICIONAL_STAFF_PRECIO = 50000;
+const HORA_ADICIONAL_STAFF_PRECIO = 50000; // valor de respaldo (cuando no hay tarifa cargada)
+// Hora adicional del staff: Gs. 50.000 para quien cobra 300.000 (Bartender/Barman); Gs. 30.000 para el resto de los puestos.
+function horaAdicionalStaff(tarifaBase, funcion){
+  let t = Number(tarifaBase)||0;
+  if(t<=0 && funcion) t = Number(state.tarifas && state.tarifas[funcion])||0;
+  if(t<=0) return HORA_ADICIONAL_STAFF_PRECIO;
+  return t>=300000 ? 50000 : 30000;
+}
 const TIPOS_CARGO_ADICIONAL = { horaAdicional:'Hora adicional', tragoAdicional:'Trago adicional', averia:'Avería / pérdida' };
 const AVERIA_PRECIO_DEFAULT = 50000;
 const BLEND_CONTACTO_TELEFONO = '0994-100-709';
@@ -2395,6 +2412,7 @@ function openEventoModal(id, prefillFecha, prefillDegustacionFecha){
   const campoInicial = ev || ((prefillFecha||prefillDegustacionFecha) ? {estado:'posible', pagadoTotal:false, fecha:prefillFecha||'', degustacionFecha:prefillDegustacionFecha||''} : null);
   let tragosSeleccionados = new Set(ev ? (ev.tragosIds||[]) : []);
   let personalSeleccionado = new Set(ev ? (ev.personalAsignado||[]) : []);
+  const personalRolesSel = Object.assign({}, (ev && ev.personalRoles) || {});
 
   function leerTiersEv(container){
     if(!container) return [];
@@ -2430,6 +2448,7 @@ function openEventoModal(id, prefillFecha, prefillDegustacionFecha){
       tragos: form.tragos.value.trim(),
       tragosIds: Array.from(tragosSeleccionados),
       personalAsignado: Array.from(personalSeleccionado),
+      personalRoles: Object.fromEntries(Array.from(personalSeleccionado).map(pid=>[pid, personalRolesSel[pid] || (personaDe(pid)||{}).rol || ''])),
       observaciones: form.observaciones.value.trim(),
       montoTotal: parseMonto(form.montoTotal.value),
       senaPercent: form.senaPercent.value,
@@ -2456,7 +2475,7 @@ function openEventoModal(id, prefillFecha, prefillDegustacionFecha){
       const yaExiste = state.produccion.some(r=>r.eventoId===eventoObj.id && r.personaId===pid);
       if(yaExiste) return;
       const persona = personaDe(pid);
-      const funcion = persona ? persona.rol : '';
+      const funcion = (data.personalRoles && data.personalRoles[pid]) || (persona ? persona.rol : '');
       state.produccion.push({
         id: uid(), personaId: pid, funcion, fecha: data.fecha,
         fueraAsuncion: data.fueraAsuncion, eventoId: eventoObj.id,
@@ -2468,6 +2487,13 @@ function openEventoModal(id, prefillFecha, prefillDegustacionFecha){
         horasExtra, tragosExtraCantidad: 0, tragosExtraBartenders: 1,
         pagado: false,
       });
+    });
+    // si cambió el puesto de alguien ya asignado y todavía no cobró, se actualiza su registro pendiente
+    (data.personalAsignado||[]).forEach(pid=>{
+      if(nuevosIds.includes(pid)) return;
+      const nf = data.personalRoles && data.personalRoles[pid]; if(!nf) return;
+      const reg = state.produccion.find(r=>r.eventoId===eventoObj.id && r.personaId===pid);
+      if(reg && !reg.pagado && reg.funcion!==nf){ reg.funcion = nf; if(!data.fueraAsuncion) reg.tarifaBase = tarifaPara(personaDe(pid), nf, false); }
     });
     if(nuevosIds.length>0){
       pushLog(adminUnlocked.nombre, 'Personal marcado pendiente de pago', `${nuevosIds.length} persona(s) — ${data.lugar||'(sin lugar)'}`);
@@ -2490,7 +2516,7 @@ function openEventoModal(id, prefillFecha, prefillDegustacionFecha){
 
   modalContent = {
     title: ev ? 'Editar evento' : 'Nuevo evento',
-    bodyHtml: eventoFormFields(campoInicial) + personalChipHtml(personalSeleccionado, campoInicial),
+    bodyHtml: eventoFormFields(campoInicial) + personalChipHtml(personalSeleccionado, campoInicial, personalRolesSel),
     extra: ev ? eventoDetailExtra(ev) : '',
     afterRender: (modalEl)=>{
       function bindTragoChips(){
@@ -2598,11 +2624,18 @@ function openEventoModal(id, prefillFecha, prefillDegustacionFecha){
         const btnMostrarEvSin = modalEl.querySelector('#btnMostrarEvSin');
         if(btnMostrarEvSin) btnMostrarEvSin.addEventListener('click', mostrarEvSinAlcohol);
       }
+      function renderRolesBox(){
+        const box = modalEl.querySelector('#personalRolesBox'); if(!box) return;
+        box.innerHTML = personalRolesHtml(personalSeleccionado, personalRolesSel);
+        box.querySelectorAll('select[data-rol-evento]').forEach(sel=>sel.addEventListener('change', ()=>{ personalRolesSel[sel.dataset.rolEvento] = sel.value; }));
+      }
+      renderRolesBox();
       modalEl.querySelectorAll('#chipPersonalEvento span[data-id]').forEach(chip=>{
         chip.addEventListener('click', ()=>{
           const pid = chip.dataset.id;
           if(personalSeleccionado.has(pid)) personalSeleccionado.delete(pid); else personalSeleccionado.add(pid);
           chip.classList.toggle('on');
+          renderRolesBox();
           const fecha = modalEl.querySelector('[name="fecha"]').value;
           const warn = modalEl.querySelector('#conflictoPersonal');
           if(warn) warn.innerHTML = conflictoPersonalHtml(fecha, personalSeleccionado, ev?ev.id:null);
@@ -2692,7 +2725,7 @@ function openEventoModal(id, prefillFecha, prefillDegustacionFecha){
           const kit = state.kits.find(k=>k.id===kitSelect.value);
           if(kit && kit.rolAsociado){
             const asignados = (ev.personalAsignado||[]).map(personaDe).filter(Boolean);
-            const cantidadRol = asignados.filter(p=>p.rol===kit.rolAsociado).length;
+            const cantidadRol = (ev.personalAsignado||[]).filter(pid=>rolEnEvento(ev,pid)===kit.rolAsociado).length;
             if(cantidadRol>0) kitCantidad.value = cantidadRol;
           }
         }
@@ -2785,13 +2818,25 @@ function openEventoModal(id, prefillFecha, prefillDegustacionFecha){
   render();
 }
 
-function personalChipHtml(selected, ev){
+function rolEnEvento(ev, pid){ return ((ev && ev.personalRoles) || {})[pid] || (personaDe(pid)||{}).rol || ''; }
+function personalRolesHtml(selected, roles){
+  if(!selected.size) return '';
+  return '<div class="section-hint" style="margin:10px 0 6px;">Puesto de cada uno en este evento (define lo que cobra):</div>' +
+    Array.from(selected).map(pid=>{
+      const per = personaDe(pid); if(!per) return '';
+      const actual = (roles && roles[pid]) || per.rol;
+      const opts = todosLosRoles(); if(actual && !opts.includes(actual)) opts.push(actual);
+      return `<div class="field-row" style="align-items:center; margin-bottom:4px;"><div style="flex:1; font-size:0.88rem;">${per.nombre}</div><div class="field" style="flex:1; margin-bottom:0;"><select data-rol-evento="${pid}">${opts.map(r=>`<option value="${r}" ${actual===r?'selected':''}>${r}</option>`).join('')}</select></div></div>`;
+    }).join('');
+}
+function personalChipHtml(selected, ev, roles){
   const fecha = ev ? ev.fecha : '';
   return `
     <div class="field"><label>Personal asignado a este evento</label>
       <div class="chip-select" id="chipPersonalEvento">
         ${state.personal.map(p=>`<span data-id="${p.id}" class="${selected.has(p.id)?'on':''}">${p.nombre}</span>`).join('') || '<span style="color:var(--cream-dim);border:none;">Cargá personal en "Equipo" primero.</span>'}
       </div>
+      <div id="personalRolesBox">${personalRolesHtml(selected, roles)}</div>
       <div id="conflictoPersonal" style="margin-top:8px;">${conflictoPersonalHtml(fecha, selected, ev?ev.id:null)}</div>
     </div>
   `;
@@ -4164,7 +4209,7 @@ function renderPersonal(){
 
     <div class="card">
       <h3 style="margin-top:0; font-size:0.95rem;">Referencia: hora y trago adicional del staff</h3>
-      <div class="section-hint" style="margin-top:-6px;">Estos valores son fijos en el sistema (no editables): hora adicional Gs. ${fmtMoney(HORA_ADICIONAL_STAFF_PRECIO)}. Trago adicional: Gs. 2.000 si trabaja un solo bartender, o Gs. 3.000 divididos entre los bartenders si son 2 o más.</div>
+      <div class="section-hint" style="margin-top:-6px;">Valores del sistema: la hora adicional es Gs. 50.000 para quien cobra 300.000 (Bartender, Barman) y Gs. 30.000 para los demás puestos. Trago adicional: Gs. 2.000 si trabaja un solo bartender, o Gs. 3.000 divididos entre los bartenders si son 2 o más.</div>
     </div>
   `;
 }
@@ -4282,7 +4327,7 @@ function renderDisponibilidad(){
             ${(e.personalAsignado||[]).length===0 ? '<span class="d">Sin personal asignado.</span>' : (e.personalAsignado||[]).map(pid=>{
               const per = personaDe(pid);
               const conflicto = conteo[pid]>1;
-              return `<span class="badge ${conflicto?'senado':'posible'}" style="${conflicto?'background:rgba(192,96,79,0.18); color:var(--red);':''}">${per?per.nombre:'(persona eliminada)'}${conflicto?' ⚠':''}</span>`;
+              return `<span class="badge ${conflicto?'senado':'posible'}" style="${conflicto?'background:rgba(192,96,79,0.18); color:var(--red);':''}">${per?per.nombre+(rolEnEvento(e,pid)?' · '+rolEnEvento(e,pid):''):'(persona eliminada)'}${conflicto?' ⚠':''}</span>`;
             }).join('')}
           </div>
         </div>
@@ -4299,7 +4344,7 @@ const EXTENSIONES = [
 ];
 function totalRegistro(r){
   const ext = r.extensionTipo && r.extensionTipo!=='ninguna' ? (Number(r.extensionMonto)||0) : 0;
-  const horasExtraMonto = (Number(r.horasExtra)||0) * HORA_ADICIONAL_STAFF_PRECIO;
+  const horasExtraMonto = (Number(r.horasExtra)||0) * horaAdicionalStaff(r.tarifaBase, r.funcion);
   const tragosExtraMonto = (Number(r.tragosExtraCantidad)||0) * tragoAdicionalPrecio(r.tragosExtraBartenders);
   return (Number(r.tarifaBase)||0) + ext + horasExtraMonto + tragosExtraMonto;
 }
@@ -4325,7 +4370,7 @@ function renderProduccion(){
       <thead><tr><th>Fecha</th><th>Persona</th><th>Función</th><th>Descripción</th><th>Tarifa base</th><th>Extras</th><th>Total</th><th>Estado</th><th></th></tr></thead>
       <tbody>
       ${rows.map(r=>{ const per = personaDe(r.personaId); const ext = r.extensionTipo && r.extensionTipo!=='ninguna';
-        const horasExtraMonto = (Number(r.horasExtra)||0) * HORA_ADICIONAL_STAFF_PRECIO;
+        const horasExtraMonto = (Number(r.horasExtra)||0) * horaAdicionalStaff(r.tarifaBase, r.funcion);
         const tragosExtraMonto = (Number(r.tragosExtraCantidad)||0) * tragoAdicionalPrecio(r.tragosExtraBartenders);
         return `
         <tr>
@@ -4385,7 +4430,7 @@ function produccionFormFields(r){
     <div class="field" id="prodExtDescWrap" style="${(!r.extensionTipo||r.extensionTipo==='ninguna')?'display:none;':''}"><label>Motivo de la extensión</label><input type="text" name="extensionDescripcion" value="${r.extensionDescripcion||''}" placeholder="Ej: 2 horas extra de armado"></div>
 
     <div class="field-row">
-      <div class="field"><label>Horas adicionales (Gs. ${fmtMoney(HORA_ADICIONAL_STAFF_PRECIO)} c/u)</label><input type="number" name="horasExtra" value="${r.horasExtra||0}"></div>
+      <div class="field"><label id="prodHoraLabel">Horas adicionales (${fmtMoney(horaAdicionalStaff(r.tarifaBase, r.funcion))} c/u, según el puesto)</label><input type="number" name="horasExtra" value="${r.horasExtra||0}"></div>
     </div>
     <div class="field-row">
       <div class="field"><label>Tragos adicionales (cantidad)</label><input type="number" name="tragosExtraCantidad" value="${r.tragosExtraCantidad||0}"></div>
@@ -4410,7 +4455,13 @@ function openProduccionModal(id){
         if(r) return; // no pisar un valor ya cargado al editar
         const per = personaDe(selPersona.value);
         inputTarifa.value = tarifaPara(per, selFuncion.value, chkFuera.checked) || '';
+        actualizarHoraLabel();
       }
+      function actualizarHoraLabel(){
+        const lb = modalEl.querySelector('#prodHoraLabel');
+        if(lb) lb.textContent = 'Horas adicionales ('+fmtMoney(horaAdicionalStaff(parseMonto(inputTarifa.value), selFuncion.value))+' c/u, según el puesto)';
+      }
+      inputTarifa.addEventListener('input', actualizarHoraLabel);
       selPersona.addEventListener('change', autoTarifa);
       selFuncion.addEventListener('change', autoTarifa);
       chkFuera.addEventListener('change', autoTarifa);
@@ -7168,7 +7219,7 @@ function openImportPagoModal(){
       });
       function totalEntrada(e, persona){
         const tarifa = tarifaPara(persona, e.funcion, e.fueraAsuncion);
-        const horas = (e.horasExtra||0) * HORA_ADICIONAL_STAFF_PRECIO;
+        const horas = (e.horasExtra||0) * horaAdicionalStaff(tarifa, e.funcion);
         const tragos = (e.tragosExtra||0) * tragoAdicionalPrecio(e.bartenders);
         return tarifa + horas + tragos;
       }
@@ -7271,7 +7322,7 @@ function openImportPagoModal(){
       if(yaCargados.length>0) alert('Se omitieron por estar ya cargados: '+yaCargados.join(', ')+'.');
       parsedEntries.filter(e=>e.incluir).forEach(e=>{
         const tarifa = tarifaPara(persona, e.funcion, e.fueraAsuncion);
-        const horas = (e.horasExtra||0) * HORA_ADICIONAL_STAFF_PRECIO;
+        const horas = (e.horasExtra||0) * horaAdicionalStaff(tarifa, e.funcion);
         const tragos = (e.tragosExtra||0) * tragoAdicionalPrecio(e.bartenders);
         total += tarifa + horas + tragos;
         detalles.push(`${fmtDate(e.fecha)} ${e.funcion}`);
@@ -8006,6 +8057,7 @@ function bindPanelEvents(){
         state.pagos = parsed.pagos || [];
         state.tarifas = parsed.tarifas || {};
         state.tarifasFueraAsuncion = parsed.tarifasFueraAsuncion || {};
+        sembrarTarifasRolesNuevos();
         state.cajas = parsed.cajas || [];
         state.recetario = parsed.recetario || [];
         state.cobros = parsed.cobros || [];
