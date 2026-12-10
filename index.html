@@ -1364,7 +1364,7 @@ function interpolar(valor, puntos){
   }
   return puntos[puntos.length-1][1]; // plano después del último punto
 }
-const TABLA_PRECIO_PERSONA = [[10,180000],[20,150000],[30,110000],[40,100000],[50,90000],[60,90000],[70,85000],[80,80000],[90,75000],[100,75000],[200,72500],[300,70000]];
+const TABLA_PRECIO_PERSONA = [[10,180000],[20,150000],[30,110000],[40,100000],[50,90000],[60,90000],[70,85000],[80,80000],[90,75000],[100,75000],[200,72500],[300,70000],[350,62000],[500,60000]];
 const TABLA_PRECIO_TRAGO = [[100,35000],[200,33000],[300,30000],[400,28000]];
 const PRECIO_TRAGO_ADICIONAL_FIJO = 35000; // trago adicional c/alcohol — precio fijo
 const PRECIO_TRAGO_SIN_ALCOHOL_ADICIONAL_FIJO = 25000; // trago adicional s/alcohol — precio fijo
@@ -1505,6 +1505,25 @@ const EV_CLASES = {
 };
 const EV_CLASES_ORDEN = ['proximo','posible','pasado','cerrado','vencido','perdido'];
 let evFiltro = 'proximo';
+let evBusca = '', evOrden = 'auto', presBusca = '', presOrden = 'auto', presFiltro = 'todos';
+function normBusca(t){ return String(t==null?'':t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,''); }
+function coincideBusca(textos, q){
+  const palabras = normBusca(q).trim().split(/\s+/).filter(Boolean);
+  if(!palabras.length) return true;
+  const h = normBusca(textos.filter(Boolean).join(' '));
+  return palabras.every(w=>h.includes(w));
+}
+function barraBusquedaHtml(inputId, valor, placeholder, ordenId, orden, opcionesOrden, extraHtml){
+  return `<div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin:0 0 12px;">
+    <input type="search" id="${inputId}" value="${gxEsc(valor)}" placeholder="${placeholder}" autocomplete="off" style="flex:1; min-width:220px; max-width:420px;">
+    ${extraHtml||''}
+    <select id="${ordenId}" title="Ordenar" style="max-width:260px;">${opcionesOrden.map(([v,t])=>`<option value="${v}" ${orden===v?'selected':''}>${t}</option>`).join('')}</select>
+  </div>`;
+}
+function bindBusqueda(inputId, setter){
+  const inp = document.getElementById(inputId); if(!inp) return;
+  inp.addEventListener('input', ()=>{ setter(inp.value); renderPanel(); const n = document.getElementById(inputId); if(n){ n.focus(); const l = n.value.length; try{ n.setSelectionRange(l,l); }catch(e){} } });
+}
 function clasificarEvento(ev){
   const hoy = todayStr(), f = ev.fecha || '';
   if(ev.estado==='perdido') return 'perdido';
@@ -2366,7 +2385,11 @@ function renderEventos(){
   if(evFiltro!=='todos' && !clases[evFiltro]) evFiltro = 'proximo';
   const asc = (x,y)=>(x.fecha||'9999').localeCompare(y.fecha||'9999');
   const desc = (x,y)=>(y.fecha||'').localeCompare(x.fecha||'');
-  const rows = (evFiltro==='todos' ? [...state.eventos].sort(asc) : [...clases[evFiltro]].sort(['pasado','cerrado','vencido'].includes(evFiltro)?desc:asc));
+  const qEv = evBusca.trim();
+  const baseEv = qEv ? state.eventos.filter(ev=>coincideBusca([nombreEvento(ev), ev.cliente, ev.lugar, ev.planner, ev.tipoEvento, ev.estado, ev.fecha, fmtDate(ev.fecha), ev.observaciones], qEv))
+                     : (evFiltro==='todos' ? [...state.eventos] : [...clases[evFiltro]]);
+  const ordenAuto = (!qEv && ['pasado','cerrado','vencido'].includes(evFiltro)) ? desc : asc;
+  const rows = baseEv.sort(evOrden==='asc' ? asc : evOrden==='desc' ? desc : ordenAuto);
   const vacio = {proximo:'No hay eventos reservados próximos.', posible:'No hay eventos posibles.', pasado:'No hay eventos pasados por cerrar: todo lo que ocurrió está cobrado y pagado.', cerrado:'Todavía no hay eventos cerrados.', vencido:'No hay posibles vencidos.', todos:'Todavía no cargaste eventos. Creá el primero con "+ Nuevo evento".'};
   return `
     <div class="row-between">
@@ -2377,8 +2400,9 @@ function renderEventos(){
       ${EV_CLASES_ORDEN.map(k=>`<button class="gx-pill ${evFiltro===k?'on':''}" data-evfiltro="${k}" title="${EV_CLASES[k][1]}">${EV_CLASES[k][0]} <b>${clases[k].length}</b></button>`).join('')}
       <button class="gx-pill ${evFiltro==='todos'?'on':''}" data-evfiltro="todos">Todos <b>${state.eventos.length}</b></button>
     </div>
-    <div class="section-hint" style="margin:0 0 12px;">${evFiltro==='todos'?'Todos los eventos por fecha.':EV_CLASES[evFiltro][1]+'.'}</div>
-    ${rows.length===0 ? `<div class="empty">${vacio[evFiltro]}</div>` : `
+    ${barraBusquedaHtml('evBuscaInput', evBusca, 'Buscar evento: cliente, lugar, planner, mes…', 'evOrdenSel', evOrden, [['auto','Orden: automático'],['asc','Fecha del evento: más próxima primero'],['desc','Fecha del evento: más lejana primero']])}
+    <div class="section-hint" style="margin:0 0 12px;">${qEv?`Búsqueda en todos los eventos (sin importar la pestaña): ${rows.length} resultado(s).`:(evFiltro==='todos'?'Todos los eventos por fecha.':EV_CLASES[evFiltro][1]+'.')}</div>
+    ${rows.length===0 ? `<div class="empty">${qEv?'Ningún evento coincide con la búsqueda.':vacio[evFiltro]}</div>` : `
     <div class="card" style="padding:0; overflow-x:auto;">
     <table>
       <thead><tr>
@@ -3497,13 +3521,30 @@ function renderPresupuestos(){
   const hoyP = todayStr();
   const grpP = p=>!p.fecha ? 2 : (p.fecha>=hoyP ? 0 : 1);
   // primero los eventos que vienen (el más cercano arriba), después los ya pasados (el más reciente primero), al final los sin fecha
-  const rows = [...state.presupuestos].sort((a,b)=>grpP(a)-grpP(b) || (grpP(a)===0 ? a.fecha.localeCompare(b.fecha) : grpP(a)===1 ? b.fecha.localeCompare(a.fecha) : (b.fechaCreacion||0)-(a.fechaCreacion||0)));
+  const asignadoDe = p=>state.eventos.find(e=>e.presupuestoId===p.id);
+  const sortAuto = (a,b)=>grpP(a)-grpP(b) || (grpP(a)===0 ? a.fecha.localeCompare(b.fecha) : grpP(a)===1 ? b.fecha.localeCompare(a.fecha) : (b.fechaCreacion||0)-(a.fechaCreacion||0));
+  const sortAsc = (a,b)=>(a.fecha||'9999').localeCompare(b.fecha||'9999');
+  const sortDesc = (a,b)=>(!a.fecha&&b.fecha)?1:(a.fecha&&!b.fecha)?-1:(b.fecha||'').localeCompare(a.fecha||'');
+  const sortCreado = (a,b)=>(b.fechaCreacion||0)-(a.fechaCreacion||0);
+  const qPr = presBusca.trim();
+  const rows = state.presupuestos.filter(p=>{
+    if(presFiltro==='proximos' && !(p.fecha && p.fecha>=hoyP)) return false;
+    if(presFiltro==='pasados' && !(p.fecha && p.fecha<hoyP)) return false;
+    if(presFiltro==='asignados' && !asignadoDe(p)) return false;
+    if(presFiltro==='sinasignar' && asignadoDe(p)) return false;
+    if(!qPr) return true;
+    const ea = asignadoDe(p);
+    return coincideBusca([p.nombreEvento, p.cliente, p.lugar, p.ciudad, p.fecha, fmtDate(p.fecha), ea&&nombreEvento(ea), ea&&ea.presupuestoOpcionTitulo], qPr);
+  }).sort(presOrden==='asc'?sortAsc : presOrden==='desc'?sortDesc : presOrden==='creado'?sortCreado : sortAuto);
   return `
     <div class="row-between">
       <div><h2 class="section-title">Presupuestos</h2><div class="section-hint">Generá una cotización mixta para un cliente — barra libre, tragos con/sin alcohol y adicionales, sumando solo lo que cargues. Ordenados por la fecha del evento presupuestado. Cuando el cliente elija, usá "Asignar opción" para pasar esa opción al evento.</div></div>
       <button class="btn" id="btnNuevoPresupuesto">+ Nuevo presupuesto</button>
     </div>
-    ${rows.length===0 ? '<div class="empty">Todavía no generaste ningún presupuesto.</div>' : `
+    ${state.presupuestos.length>0 ? barraBusquedaHtml('presBuscaInput', presBusca, 'Buscar presupuesto: cliente, evento, lugar, mes…', 'presOrdenSel', presOrden, [['auto','Orden: automático (próximos primero)'],['asc','Fecha del evento: más próxima primero'],['desc','Fecha del evento: más lejana primero'],['creado','Creado: más reciente primero']],
+      `<select id="presFiltroSel" title="Filtrar">${[['todos','Todos'],['proximos','Próximos'],['pasados','Pasados'],['asignados','Con opción asignada'],['sinasignar','Sin asignar']].map(([v,t])=>`<option value="${v}" ${presFiltro===v?'selected':''}>${t}</option>`).join('')}</select>`) : ''}
+    ${state.presupuestos.length>0 ? `<div class="section-hint" style="margin:0 0 10px;">${rows.length} de ${state.presupuestos.length} presupuesto(s).</div>` : ''}
+    ${rows.length===0 ? `<div class="empty">${state.presupuestos.length===0 ? 'Todavía no generaste ningún presupuesto.' : 'Ningún presupuesto coincide con la búsqueda o el filtro.'}</div>` : `
     <div class="card" style="padding:0;">
     <table>
       <thead><tr><th>Fecha del evento</th><th>Cliente / evento</th><th>Lugar</th><th>Opción asignada</th><th>Creado</th><th></th></tr></thead>
@@ -3611,13 +3652,18 @@ function presupuestoFormFields(p){
         <select name="zonaIdx">${cfg.zonas.map((z,i)=>`<option value="${i}" ${(p?zonaIdxActual:0)===i?'selected':''}>${z.nombre}${z.ajuste?' (+'+fmtMoney(z.ajuste)+')':''}</option>`).join('')}</select>
       </div>
     </div>
+    <label style="display:block; font-size:0.76rem; color:var(--cream-dim); margin:4px 0 8px; text-transform:uppercase; letter-spacing:0.4px;">Servicios adicionales (lo que figura en el presupuesto)</label>
+    <div class="section-hint" style="margin-top:-4px;">Destildá lo que no querés mostrarle al cliente en este presupuesto, para evitar confusiones con lo que contrató.</div>
     <div class="field-row">
       <div class="field"><label>Precio hora adicional</label><input type="text" inputmode="decimal" class="input-monto" name="precioHoraAdicional" value="${p?p.precioHoraAdicional:cfg.precioHoraAdicional}"></div>
     </div>
+    <div class="checkline" style="margin:-6px 0 12px;"><input type="checkbox" name="incluirHoraAdicional" id="chkIncHora" ${(!p || p.incluirHoraAdicional!==false)?'checked':''}><label for="chkIncHora">Mostrar "Hora adicional" en el presupuesto</label></div>
     <div class="field-row">
       <div class="field"><label>Precio trago adicional (c/alcohol, fijo)</label><input type="text" class="input-monto" value="${fmtMoney(PRECIO_TRAGO_ADICIONAL_FIJO)}" disabled></div>
       <div class="field"><label>Precio trago adicional (s/alcohol, fijo)</label><input type="text" class="input-monto" value="${fmtMoney(PRECIO_TRAGO_SIN_ALCOHOL_ADICIONAL_FIJO)}" disabled></div>
     </div>
+    <div class="checkline" style="margin:-6px 0 12px;"><input type="checkbox" name="incluirTragoAdicional" id="chkIncTrago" ${(!p || p.incluirTragoAdicional!==false)?'checked':''}><label for="chkIncTrago">Mostrar "Trago adicional" en el presupuesto</label></div>
+    <div class="field"><label>Flete (opcional, Gs.)</label><input type="text" inputmode="decimal" class="input-monto" name="costoFlete" value="${p&&Number(p.costoFlete)>0?p.costoFlete:''}" placeholder="Dejalo vacío si no corresponde cobrar flete"><div class="section-hint" style="margin:4px 0 0;">Si cargás un monto, aparece como "Flete" en el presupuesto. Si lo dejás vacío, no aparece nada.</div></div>
 
     <label style="display:block; font-size:0.76rem; color:var(--cream-dim); margin-bottom:8px; text-transform:uppercase; letter-spacing:0.4px;">Barra libre</label>
     <div class="section-hint" style="margin-top:-4px;">El precio por persona varía según el lugar y la cantidad — editalo libremente para este presupuesto.</div>
@@ -3842,6 +3888,9 @@ function openPresupuestoModal(id, eventoPre){
         precioTragoConAlcohol: PRECIO_TRAGO_ADICIONAL_FIJO,
         precioTragoSinAlcohol: PRECIO_TRAGO_SIN_ALCOHOL_ADICIONAL_FIJO,
         tragosConAlcohol, tragosSinAlcohol,
+        incluirHoraAdicional: !!form.incluirHoraAdicional.checked,
+        incluirTragoAdicional: !!form.incluirTragoAdicional.checked,
+        costoFlete: parseMonto(form.costoFlete.value)||0,
         descuentoPercent: Math.min(100, Math.max(0, Number(form.descuentoPercent.value)||0)),
         barraLibre2: form.horas2 ? {
           horas: Number(form.horas2.value)||cfg.horasBaseIncluidas,
@@ -3904,6 +3953,9 @@ function renderPresupuestoPrint(p){
   const tragosConAlcohol = p.tragosConAlcohol || [];
   const tragosSinAlcohol = p.tragosSinAlcohol || [];
   const VERDE = '#182818';
+  const mostrarHoraAd = p.incluirHoraAdicional!==false;
+  const mostrarTragoAd = p.incluirTragoAdicional!==false && (tragosConAlcohol.length>0 || tragosSinAlcohol.length>0);
+  const costoFletePres = Number(p.costoFlete)||0;
   const app = document.getElementById('app');
   app.innerHTML = `
     <header class="top">
@@ -3987,13 +4039,17 @@ function renderPresupuestoPrint(p){
           </div>
         </div>` : ''}
 
-        <div style="margin-bottom:16px;">
+        ${(mostrarHoraAd || mostrarTragoAd) ? `<div style="margin-bottom:16px;">
           <div style="font-weight:700; margin-bottom:6px; color:${VERDE};">Servicios adicionales:</div>
           <div style="font-size:0.87rem; padding-left:4px;">
-            <div>Hora adicional: ${fmtMoney(p.precioHoraAdicional)}</div>
-            ${(tragosConAlcohol.length>0 || tragosSinAlcohol.length>0) ? `<div>Trago adicional: ${fmtMoney(p.precioTragoConAlcohol||0)} c/alcohol · ${fmtMoney(p.precioTragoSinAlcohol||0)} s/alcohol</div>` : ''}
+            ${mostrarHoraAd ? `<div>Hora adicional: ${fmtMoney(p.precioHoraAdicional)}</div>` : ''}
+            ${mostrarTragoAd ? `<div>Trago adicional: ${fmtMoney(p.precioTragoConAlcohol||0)} c/alcohol · ${fmtMoney(p.precioTragoSinAlcohol||0)} s/alcohol</div>` : ''}
           </div>
-        </div>
+        </div>` : ''}
+        ${costoFletePres>0 ? `<div style="margin-bottom:16px;">
+          <div style="font-weight:700; margin-bottom:6px; color:${VERDE};">Flete:</div>
+          <div style="font-size:0.87rem; padding-left:4px;"><div>Flete: ${fmtMoney(costoFletePres)}</div></div>
+        </div>` : ''}
 
         <div style="margin-bottom:16px;">
           <div style="font-weight:700; margin-bottom:6px; color:${VERDE};">El servicio incluye:</div>
@@ -4186,12 +4242,19 @@ function renderPresupuestoPrint(p){
     barraLateral();
     dibujarEncabezado();
 
-    titulo('Servicios Adicionales:', 12);
-    linea(`• Hora adicional : ${fmtMoney(p.precioHoraAdicional)}`, {indent:14});
-    if((p.tragosConAlcohol||[]).length>0 || (p.tragosSinAlcohol||[]).length>0){
-      linea(`• Pack adicional : ${fmtMoney(p.precioTragoConAlcohol||0)} C/A. ${fmtMoney(p.precioTragoSinAlcohol||0)} S/A`, {indent:14});
+    const pdfHoraAd = p.incluirHoraAdicional!==false;
+    const pdfTragoAd = p.incluirTragoAdicional!==false && ((p.tragosConAlcohol||[]).length>0 || (p.tragosSinAlcohol||[]).length>0);
+    if(pdfHoraAd || pdfTragoAd){
+      titulo('Servicios Adicionales:', 12);
+      if(pdfHoraAd) linea(`• Hora adicional : ${fmtMoney(p.precioHoraAdicional)}`, {indent:14});
+      if(pdfTragoAd) linea(`• Pack adicional : ${fmtMoney(p.precioTragoConAlcohol||0)} C/A. ${fmtMoney(p.precioTragoSinAlcohol||0)} S/A`, {indent:14});
+      espacio(14);
     }
-    espacio(14);
+    if(Number(p.costoFlete)>0){
+      titulo('Flete:', 12);
+      linea(`• Flete : ${fmtMoney(Number(p.costoFlete))}`, {indent:14});
+      espacio(14);
+    }
 
     titulo('El servicio incluye:', 12);
     (p.incluye||[]).forEach(item=> linea('• '+item, {size:10, indent:6}));
@@ -8011,6 +8074,11 @@ function bindPanelEvents(){
   const btnNuevoEvento = document.getElementById('btnNuevoEvento');
   if(btnNuevoEvento) btnNuevoEvento.addEventListener('click', ()=>openEventoModal(null));
   panel.querySelectorAll('[data-evfiltro]').forEach(b=>b.addEventListener('click', ()=>{ evFiltro = b.dataset.evfiltro; renderPanel(); }));
+  bindBusqueda('evBuscaInput', v=>{ evBusca = v; });
+  bindBusqueda('presBuscaInput', v=>{ presBusca = v; });
+  const selEvOrden = document.getElementById('evOrdenSel'); if(selEvOrden) selEvOrden.addEventListener('change', ()=>{ evOrden = selEvOrden.value; renderPanel(); });
+  const selPresOrden = document.getElementById('presOrdenSel'); if(selPresOrden) selPresOrden.addEventListener('change', ()=>{ presOrden = selPresOrden.value; renderPanel(); });
+  const selPresFiltro = document.getElementById('presFiltroSel'); if(selPresFiltro) selPresFiltro.addEventListener('change', ()=>{ presFiltro = selPresFiltro.value; renderPanel(); });
   panel.querySelectorAll('[data-cobrar-evento]').forEach(b=>b.addEventListener('click', ()=>{ const ev = state.eventos.find(x=>x.id===b.dataset.cobrarEvento); if(!ev) return; const falta = Math.max(0, (Number(ev.montoTotal)||0) - cobradoEvento(ev.id)); const pm = Number(b.dataset.preMonto)||0; const m = pm>0 ? pm : falta; openCobroModal(null, Object.assign({tipo:'cliente', eventoId:ev.id, monto: m>0 ? m.toLocaleString('es-PY') : ''}, pm>0?{descripcion:'Seña'}:{})); }));
   panel.querySelectorAll('[data-perdio]').forEach(b=>b.addEventListener('click', ()=>openPerdidoModal(b.dataset.perdio)));
   panel.querySelectorAll('[data-reabrir]').forEach(b=>b.addEventListener('click', ()=>{ const ev = eventosDe(b.dataset.reabrir); if(!ev) return; if(!confirm('¿Reabrir este evento como "posible"?')) return; ev.estado = 'posible'; pushLog(adminUnlocked.nombre, 'Evento reabierto', nombreEvento(ev)); saveState(); render(); }));
