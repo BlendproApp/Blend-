@@ -1328,7 +1328,14 @@ function pushLog(actor, accion, detalle){
 
 const HORA_ADICIONAL_STAFF_PRECIO = 50000; // valor de respaldo (cuando no hay tarifa cargada)
 // Hora adicional del staff: Gs. 50.000 para quien cobra 300.000 (Bartender/Barman); Gs. 30.000 para el resto de los puestos.
+// Las horas adicionales NO se pagan en Logística ni Producción (sí en Bartender, Barman, Barback, Runner, Bachera, etc.).
+function funcionSinHoraExtra(funcion){ return funcion==='Logística' || funcion==='Producción'; }
+function etiquetaHoraAdicional(tarifa, funcion){
+  return funcionSinHoraExtra(funcion) ? 'Horas adicionales (no se pagan en Logística ni Producción)' : 'Horas adicionales ('+fmtMoney(horaAdicionalStaff(tarifa, funcion))+' c/u, según el puesto)';
+}
+function horasExtraParaFuncion(funcion, horas){ return funcionSinHoraExtra(funcion) ? 0 : (Number(horas)||0); }
 function horaAdicionalStaff(tarifaBase, funcion){
+  if(funcionSinHoraExtra(funcion)) return 0;
   let t = Number(tarifaBase)||0;
   if(t<=0 && funcion) t = Number(state.tarifas && state.tarifas[funcion])||0;
   if(t<=0) return HORA_ADICIONAL_STAFF_PRECIO;
@@ -1630,7 +1637,7 @@ function quehacerItems(){
     if(!(Number(ev.montoTotal)>0)) add('semana','sinmonto',ev,'Evento sin monto — '+nombre,'Es un evento reservado que ya ocurrió y no tiene precio cargado: no se puede calcular lo que falta cobrar ni su balance.',btnVer);
     if(!regs.length && !(ev.personalAsignado||[]).length) add('tener','sinpersonal',ev,'Evento pasado sin personal — '+nombre,'No tiene personal asignado ni registros de pago. Si trabajó gente, cargalos para poder pagarles.',btnVer);
     const hs = Number(ev.horasEvento)||0, hx = Math.max(0, hs-6);
-    const desf = regs.filter(r=>(Number(r.horasExtra)||0)!==hx);
+    const desf = regs.filter(r=>(Number(r.horasExtra)||0)!==horasExtraParaFuncion(r.funcion, hx));
     if(hs>0 && desf.length) add('semana','horasdesfasadas',ev,'Horas extra distintas al evento — '+nombre,`El evento dura ${hs} h (${hx} h adicional${hx===1?'':'es'}) pero ${desf.length} registro${desf.length===1?'':'s'} de personal tiene${desf.length===1?'':'n'} otras horas${desf.some(r=>r.pagado)?' (algunos ya pagados)':''}. Revisalos en Registro de pagos.`,`<button class="btn small" data-goto-tab="produccion">Ir a Registro de pagos</button>${btnVer}`);
     const tCargo = (state.cargosAdicionales||[]).filter(c=>c.eventoId===ev.id && c.tipo==='tragoAdicional').reduce((a,c)=>a+(Number(c.cantidad)||0),0);
     const tStaff = regs.reduce((a,r)=>a+(Number(r.tragosExtraCantidad)||0),0);
@@ -2584,7 +2591,7 @@ function openEventoModal(id, prefillFecha, prefillDegustacionFecha){
           : `Evento: ${data.lugar||'(sin lugar)'} — generado automáticamente`,
         tarifaBase: data.fueraAsuncion ? 0 : tarifaPara(persona, funcion, false),
         extensionTipo: 'ninguna', extensionMonto: 0, extensionDescripcion: '',
-        horasExtra, tragosExtraCantidad: 0, tragosExtraBartenders: 1,
+        horasExtra: horasExtraParaFuncion(funcion, horasExtra), tragosExtraCantidad: 0, tragosExtraBartenders: 1,
         pagado: false,
       });
     });
@@ -2599,9 +2606,10 @@ function openEventoModal(id, prefillFecha, prefillDegustacionFecha){
     if(ev && horasPrevias!==null && horasPrevias!==horasNum){
       let ajustados = 0; const pagadosDesfasados = [];
       state.produccion.filter(r=>r.eventoId===eventoObj.id && !nuevosIds.includes(r.personaId)).forEach(r=>{
-        if((Number(r.horasExtra)||0)===horasExtra) return;
+        const hxReg = horasExtraParaFuncion(r.funcion, horasExtra);
+        if((Number(r.horasExtra)||0)===hxReg) return;
         if(r.pagado){ const p = personaDe(r.personaId); pagadosDesfasados.push(p?p.nombre:'(sin nombre)'); return; }
-        r.horasExtra = horasExtra; ajustados++;
+        r.horasExtra = hxReg; ajustados++;
       });
       if(ajustados>0) pushLog(adminUnlocked.nombre, 'Horas extra del personal recalculadas', `${ajustados} registro(s) — ${data.lugar||'(sin lugar)'} — ${horasNum} h`);
       setTimeout(()=>{
@@ -4478,9 +4486,9 @@ function filaRegistroPago(r, conPersona){
       <td class="mono">${fmtMoney(r.tarifaBase)}</td>
       <td style="font-size:0.78rem;">
         ${ext ? `<div>${extNombre}: +${fmtMoney(r.extensionMonto)}</div>` : ''}
-        ${r.horasExtra>0 ? `<div>${r.horasExtra}h adicional: +${fmtMoney(horasExtraMonto)}</div>` : ''}
+        ${(r.horasExtra>0 && horasExtraMonto>0) ? `<div>${r.horasExtra}h adicional: +${fmtMoney(horasExtraMonto)}</div>` : ''}
         ${r.tragosExtraCantidad>0 ? `<div>${r.tragosExtraCantidad} tragos adic. (${r.tragosExtraBartenders||1} bart.): +${fmtMoney(tragosExtraMonto)}</div>` : ''}
-        ${(!ext && !r.horasExtra && !r.tragosExtraCantidad) ? '—' : ''}
+        ${(!ext && !horasExtraMonto && !r.tragosExtraCantidad) ? '—' : ''}
       </td>
       <td class="mono" style="color:var(--sage);">${fmtMoney(totalRegistro(r))}</td>
       <td>${r.pagado ? '<span class="badge pagado">Pagado</span>' : '<span class="badge senado">Pendiente</span>'}</td>
@@ -4554,7 +4562,7 @@ function produccionFormFields(r){
     <div class="field" id="prodExtDescWrap" style="${(!r.extensionTipo||r.extensionTipo==='ninguna')?'display:none;':''}"><label>Motivo de la extensión</label><input type="text" name="extensionDescripcion" value="${r.extensionDescripcion||''}" placeholder="Ej: 2 horas extra de armado"></div>
 
     <div class="field-row">
-      <div class="field"><label id="prodHoraLabel">Horas adicionales (${fmtMoney(horaAdicionalStaff(r.tarifaBase, r.funcion))} c/u, según el puesto)</label><input type="number" name="horasExtra" value="${r.horasExtra||0}"></div>
+      <div class="field"><label id="prodHoraLabel">${etiquetaHoraAdicional(r.tarifaBase, r.funcion)}</label><input type="number" name="horasExtra" value="${r.horasExtra||0}"></div>
     </div>
     <div class="field-row">
       <div class="field"><label>Tragos adicionales (cantidad)</label><input type="number" name="tragosExtraCantidad" value="${r.tragosExtraCantidad||0}"></div>
@@ -4583,11 +4591,12 @@ function openProduccionModal(id){
       }
       function actualizarHoraLabel(){
         const lb = modalEl.querySelector('#prodHoraLabel');
-        if(lb) lb.textContent = 'Horas adicionales ('+fmtMoney(horaAdicionalStaff(parseMonto(inputTarifa.value), selFuncion.value))+' c/u, según el puesto)';
+        if(lb) lb.textContent = etiquetaHoraAdicional(parseMonto(inputTarifa.value), selFuncion.value);
       }
       inputTarifa.addEventListener('input', actualizarHoraLabel);
       selPersona.addEventListener('change', autoTarifa);
       selFuncion.addEventListener('change', autoTarifa);
+      selFuncion.addEventListener('change', actualizarHoraLabel);
       chkFuera.addEventListener('change', autoTarifa);
       if(!r) autoTarifa();
       selExt.addEventListener('change', ()=>{
@@ -5470,6 +5479,7 @@ const GX_CATS = {
   inv_equip:{g:'inv', label:'Equipamiento y utensilios'},
   inv_otra:{g:'inv', label:'Otra inversión'},
   ing_cobro:{g:'ing', label:'Cobro de eventos'},
+  ing_previo:{g:'ing', label:'Cobro pendiente de antes del sistema'},
   ing_prestamo:{g:'ing', label:'Préstamos y alquileres de ítems'},
   ing_venta:{g:'ing', label:'Venta de inventario y bebidas'},
   ing_otro:{g:'ing', label:'Otros ingresos'},
@@ -5840,7 +5850,7 @@ function renderGastos(){
   return `
     <div class="row-between">
       <div><h2 class="section-title">Gastos e Inversiones</h2><div class="section-hint">Todo lo que entra y sale, con de dónde vino, a dónde fue y para qué. Junta gastos, compras, pagos al equipo, cobros y transferencias en un solo lugar.</div></div>
-      <button class="btn" id="btnNuevoGasto" ${state.cajas.length===0?'disabled title="Creá al menos una caja primero"':''}>+ Nuevo gasto / ingreso</button>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;"><button class="btn" id="btnIngresarDinero" ${state.cajas.length===0?'disabled title="Creá al menos una caja primero"':''}>+ Ingresar dinero</button><button class="btn ghost" id="btnNuevoGasto" ${state.cajas.length===0?'disabled title="Creá al menos una caja primero"':''}>+ Nuevo gasto / ingreso</button></div>
     </div>
     <nav class="tabs gx-tabs">${vistas.map(([k,t])=>`<button data-gx-vista="${k}" class="${gxVista===k?'active':''}">${t}</button>`).join('')}</nav>
     ${state.cajas.length===0 ? '<div class="empty">Creá al menos una caja en la pestaña "Cajas" antes de cargar movimientos.</div>' : vista(libro, rev)}
@@ -6175,7 +6185,7 @@ function gxVistaRevisar(libro, rev){
 // ---------- formulario: categoría, proveedor y comprobante ----------
 function gxOpcionesCat(mov, sel){
   const grupos = mov==='ingreso' ? ['ing'] : ['ins','evt','per','cli','emp','inv'];
-  const permitido = id=> mov==='ingreso' ? (id==='ing_venta'||id==='ing_otro') : id!=='per_pago';
+  const permitido = id=> mov==='ingreso' ? (id==='ing_venta'||id==='ing_otro'||id==='ing_previo') : id!=='per_pago';
   let h = '<option value="">— Elegí una categoría —</option>';
   grupos.forEach(g=>{
     const items = Object.entries(GX_CATS).filter(([id,c])=>c.g===g && permitido(id));
@@ -6185,7 +6195,7 @@ function gxOpcionesCat(mov, sel){
 }
 function gxCamposTraza(o, mov, conCompromiso){
   o = o || {};
-  const sel = o.id ? gxClasificar(o, mov==='egreso_compra'?'compra':'gasto').cat : '';
+  const sel = o.id ? gxClasificar(o, mov==='egreso_compra'?'compra':'gasto').cat : (o.cat||'');
   const movReal = mov==='ingreso' ? 'ingreso' : 'egreso';
   return `
     <div class="field"><label>Categoría *</label>
@@ -6578,11 +6588,13 @@ function gastoFormFields(g){
     <div class="field"><label>Descripción${g.movimiento==='ingreso'?' (de dónde vino este ingreso)':' (para qué fue)'}</label><textarea name="descripcion">${g.descripcion||''}</textarea></div>
   `;
 }
-function openGastoModal(id){
+function openGastoModal(id, preset){
   const g = id ? state.gastos.find(x=>x.id===id) : null;
+  // preset 'ingreso': botón "Ingresar dinero" (plata que entra y no es de un evento cargado, ej. un cobro de antes del sistema)
+  const base = (!g && preset==='ingreso') ? {tipo:'empresa', movimiento:'ingreso', cat:'ing_previo'} : null;
   modalContent = {
-    title: g ? (g.movimiento==='ingreso'?'Editar ingreso':'Editar gasto / inversión') : 'Nuevo gasto / ingreso',
-    bodyHtml: gastoFormFields(g),
+    title: g ? (g.movimiento==='ingreso'?'Editar ingreso':'Editar gasto / inversión') : (base ? 'Ingresar dinero' : 'Nuevo gasto / ingreso'),
+    bodyHtml: (base ? '<div class="section-hint" style="margin-top:-6px;">Usalo para plata que entra a una caja y no viene de un evento cargado en el sistema, por ejemplo un cobro pendiente de antes de que existiera BlendPro. Suma al saldo de la caja que elijas. Los cobros de eventos cargados se registran desde el evento.</div>' : '') + gastoFormFields(g || base),
     afterRender: (modalEl)=>{
       const tipoSel = modalEl.querySelector('#gastoTipo');
       const wrap = modalEl.querySelector('#gastoEventoWrap');
@@ -7174,6 +7186,7 @@ function pagoFormFields(p){
     <div class="field"><label>Persona</label>
       <select name="personaId">${state.personal.map(per=>`<option value="${per.id}" ${p.personaId===per.id?'selected':''}>${per.nombre} (${per.rol})</option>`).join('')}</select>
     </div>
+    ${p.id ? '' : '<div id="pagoDiasPend" class="field"></div>'}
     <div class="field"><label>¿A qué evento corresponde este pago?</label>
       <select name="eventoId">
         ${p.id ? '' : '<option value="" selected disabled>— Elegí el evento —</option>'}
@@ -7196,6 +7209,32 @@ function openPagoModal(id){
   modalContent = {
     title: p ? 'Editar pago' : 'Nuevo pago a personal',
     bodyHtml: pagoFormFields(p),
+    afterRender: p ? null : (modalEl)=>{
+      const selP = modalEl.querySelector('[name="personaId"]');
+      const box = modalEl.querySelector('#pagoDiasPend');
+      const inMonto = modalEl.querySelector('[name="monto"]');
+      const inDesc = modalEl.querySelector('[name="descripcion"]');
+      if(!selP || !box) return;
+      function pintar(){
+        const regs = state.produccion.filter(r=>r.personaId===selP.value && !r.pagado).sort((a,b)=>(a.fecha||'')<(b.fecha||'')?-1:1);
+        if(!regs.length){ box.innerHTML = '<div class="section-hint" style="margin:0;">Esta persona no tiene días trabajados pendientes.</div>'; return; }
+        box.innerHTML = '<label>Días pendientes que cubre este pago (opcional)</label>' + regs.map(r=>
+          `<div class="checkline" style="margin:4px 0;"><input type="checkbox" name="regPagoDia" id="rpd_${r.id}" value="${r.id}" data-monto="${totalRegistro(r)}"><label for="rpd_${r.id}">${fmtDate(r.fecha)} — ${r.funcion}${r.descripcion?': '+String(r.descripcion).slice(0,40):''} — ${fmtMoney(totalRegistro(r))}</label></div>`
+        ).join('') + '<div class="section-hint" style="margin:4px 0 0;">Los días que marques quedan como pagados y el monto se completa solo. Si no marcás ninguno, el pago queda suelto y la persona sigue apareciendo como pendiente.</div>';
+        box.querySelectorAll('input[name="regPagoDia"]').forEach(ch=>ch.addEventListener('change', ()=>{
+          const marcados = [...box.querySelectorAll('input[name="regPagoDia"]:checked')];
+          const total = marcados.reduce((sum,c)=>sum+(Number(c.dataset.monto)||0),0);
+          if(inMonto){ inMonto.value = total ? total.toLocaleString('es-PY') : ''; }
+          if(inDesc && (!inDesc.value.trim() || inDesc.dataset.auto==='1')){
+            inDesc.value = marcados.length ? `Pago pendiente (${marcados.length} día(s) trabajado(s))` : '';
+            inDesc.dataset.auto = '1';
+          }
+        }));
+      }
+      if(inDesc) inDesc.addEventListener('input', ()=>{ inDesc.dataset.auto = '0'; });
+      selP.addEventListener('change', pintar);
+      pintar();
+    },
     onSave: (form)=>{
       const data = {
         personaId: form.personaId.value, eventoId: (form.eventoId.value && form.eventoId.value!=='__general') ? form.eventoId.value : null,
@@ -7206,13 +7245,31 @@ function openPagoModal(id){
       if(!data.fecha) return avisarError('Elegí la fecha del pago.');
       if(!(data.monto>0)) return avisarError('Ingresá un monto mayor a cero.');
       if(buscarDuplicado('pagos', data, p ? p.id : null)) return avisarDuplicado('un pago');
+      // días pendientes que cubre este pago (solo en pagos nuevos)
+      let regsMarcados = [];
+      if(!p){
+        const ids = [...form.querySelectorAll('input[name="regPagoDia"]:checked')].map(c=>c.value);
+        regsMarcados = state.produccion.filter(r=>ids.includes(r.id));
+        if(regsMarcados.some(r=>r.pagado)) return avisarError('Alguno de los días marcados ya figura como pagado. Cerrá y volvé a abrir el pago.');
+        const pendPersona = state.produccion.filter(r=>r.personaId===data.personaId && !r.pagado);
+        if(regsMarcados.length){
+          const suma = regsMarcados.reduce((sum,r)=>sum+totalRegistro(r),0);
+          if(suma!==data.monto && !confirm('El monto ('+fmtMoney(data.monto)+') no coincide con la suma de los días marcados ('+fmtMoney(suma)+'). Esos días quedarán como pagados igual. ¿Continuar?')) return;
+        } else if(pendPersona.length){
+          const sumaP = pendPersona.reduce((sum,r)=>sum+totalRegistro(r),0);
+          if(!confirm('Esta persona tiene '+pendPersona.length+' día(s) pendiente(s) por '+fmtMoney(sumaP)+' y no marcaste ninguno. El pago queda suelto y seguirá figurando como pendiente (riesgo de pagarle dos veces). ¿Guardar igual?')) return;
+        }
+      }
       const perNombre = (personaDe(data.personaId)||{}).nombre || '(persona eliminada)';
       const cajaNombre = (state.cajas.find(x=>x.id===data.cajaId)||{}).nombre || '';
-      if(p){ Object.assign(p, data); pushLog(adminUnlocked.nombre, 'Pago de personal editado', `${fmtMoney(data.monto)} — ${perNombre} — ${cajaNombre}`); } else { state.pagos.push(Object.assign({id:uid()}, data)); pushLog(adminUnlocked.nombre, 'Pago de personal registrado', `${fmtMoney(data.monto)} — ${perNombre} — ${cajaNombre}`); }
+      if(p){ Object.assign(p, data); pushLog(adminUnlocked.nombre, 'Pago de personal editado', `${fmtMoney(data.monto)} — ${perNombre} — ${cajaNombre}`); } else { state.pagos.push(Object.assign({id:uid()}, data, regsMarcados.length?{registrosIds: regsMarcados.map(r=>r.id)}:{})); regsMarcados.forEach(r=>{ r.pagado = true; }); pushLog(adminUnlocked.nombre, 'Pago de personal registrado', `${fmtMoney(data.monto)} — ${perNombre} — ${cajaNombre}${regsMarcados.length?` — cubre ${regsMarcados.length} día(s) pendiente(s)`:''}`); }
       saveState(); closeModal(); render();
     },
     onDelete: p ? ()=>{
-      if(confirm('¿Eliminar este pago?')){ state.pagos = state.pagos.filter(x=>x.id!==p.id); pushLog(adminUnlocked.nombre, 'Pago de personal eliminado', fmtMoney(p.monto)); saveState(); closeModal(); render(); }
+      const volvera = (p.registrosIds||[]).map(rid=>state.produccion.find(r=>r.id===rid)).filter(r=>r && r.pagado);
+      const volveraG = (p.gastosIds||[]).map(gid=>state.gastosPersonal.find(g=>g.id===gid)).filter(g=>g && g.pagado);
+      const nVuelven = volvera.length + volveraG.length;
+      if(confirm('¿Eliminar este pago?'+(nVuelven?'\n\nLos '+volvera.length+' día(s) trabajado(s)'+(volveraG.length?' y '+volveraG.length+' reembolso(s)':'')+' que cubría vuelven a quedar como pendientes.':'\n\nOjo: este pago no tiene días asociados (es de antes o es suelto). Si cubría días trabajados, van a seguir figurando como pagados y tenés que reabrirlos a mano.'))){ state.pagos = state.pagos.filter(x=>x.id!==p.id); volvera.forEach(r=>{ r.pagado = false; }); volveraG.forEach(g=>{ g.pagado = false; }); pushLog(adminUnlocked.nombre, 'Pago de personal eliminado', fmtMoney(p.monto)+(nVuelven?` — ${nVuelven} registro(s) vuelven a pendiente`:'')); saveState(); closeModal(); render(); }
     } : null,
   };
   render();
@@ -7250,6 +7307,7 @@ function openGenerarPagoTotalModal(personaId){
         id: uid(), personaId, eventoId: null, fecha: form.fechaPago.value || todayStr(),
         monto: total, descripcion: `Pago pendiente (${detalles.join(' + ')})`,
         cajaId: form.cajaIdPago.value, adminId: adminUnlocked.id,
+        registrosIds: diasPend.map(r=>r.id), gastosIds: gastosPend.map(g=>g.id),
       });
       diasPend.forEach(r=>{ r.pagado = true; });
       gastosPend.forEach(g=>{ g.pagado = true; });
@@ -7280,6 +7338,7 @@ function openGenerarPagoDiasModal(personaId){
         id: uid(), personaId, eventoId: null, fecha: form.fechaPago.value || todayStr(),
         monto: total, descripcion: `Pago de días trabajados (${regs.map(r=>fmtDate(r.fecha)).join(', ')})`,
         cajaId: form.cajaIdPago.value, adminId: adminUnlocked.id,
+        registrosIds: regs.map(r=>r.id),
       });
       regs.forEach(r=>{ r.pagado = true; });
       pushLog(adminUnlocked.nombre, 'Pago de días trabajados generado', `${fmtMoney(total)} — ${persona?persona.nombre:''}`);
@@ -7444,6 +7503,7 @@ function openImportPagoModal(){
         return;
       }
       if(yaCargados.length>0) alert('Se omitieron por estar ya cargados: '+yaCargados.join(', ')+'.');
+      const idsRegReporte = [], idsGastoReporte = [];
       parsedEntries.filter(e=>e.incluir).forEach(e=>{
         const tarifa = tarifaPara(persona, e.funcion, e.fueraAsuncion);
         const horas = (e.horasExtra||0) * horaAdicionalStaff(tarifa, e.funcion);
@@ -7451,21 +7511,23 @@ function openImportPagoModal(){
         total += tarifa + horas + tragos;
         detalles.push(`${fmtDate(e.fecha)} ${e.funcion}`);
         // también deja constancia del día trabajado en Producción/Limpieza
-        state.produccion.push({
+        const regRep = {
           id: uid(), personaId: parsedPersonaId, funcion: e.funcion, fecha: e.fecha,
           fueraAsuncion: e.fueraAsuncion, descripcion: e.descripcion,
           tarifaBase: tarifa, extensionTipo:'ninguna', extensionMonto:0, extensionDescripcion:'',
-          horasExtra: e.horasExtra||0, tragosExtraCantidad: e.tragosExtra||0, tragosExtraBartenders: e.bartenders||1,
+          horasExtra: horasExtraParaFuncion(e.funcion, e.horasExtra||0), tragosExtraCantidad: e.tragosExtra||0, tragosExtraBartenders: e.bartenders||1,
           pagado: !dejarPendiente,
-        });
+        };
+        state.produccion.push(regRep); idsRegReporte.push(regRep.id);
       });
       parsedGastos.filter(g=>g.incluir).forEach(g=>{
         total += Number(g.monto)||0;
         detalles.push(`reembolso: ${g.descripcion||''}`);
-        state.gastosPersonal.push({
+        const gpRep = {
           id: uid(), personaId: parsedPersonaId, fecha: g.fecha, descripcion: g.descripcion,
           monto: g.monto, origen: 'worker', pagado: !dejarPendiente, pagoId: null, registradoPor: adminUnlocked.nombre,
-        });
+        };
+        state.gastosPersonal.push(gpRep); idsGastoReporte.push(gpRep.id);
       });
       if(dejarPendiente){
         pushLog(adminUnlocked.nombre, 'Reporte de staff registrado como pendiente', `${fmtMoney(total)} — ${persona?persona.nombre:''} (sin pagar todavía)`);
@@ -7473,6 +7535,7 @@ function openImportPagoModal(){
         state.pagos.push({
           id: uid(), personaId: parsedPersonaId, eventoId: null, fecha: fechaPago, monto: total,
           descripcion: `Pago por reporte de staff (${detalles.join(', ')})`, cajaId, adminId: adminUnlocked.id,
+          registrosIds: idsRegReporte, gastosIds: idsGastoReporte,
         });
         pushLog(adminUnlocked.nombre, 'Pago creado desde reporte de staff', `${fmtMoney(total)} — ${persona?persona.nombre:''}`);
       }
@@ -8108,6 +8171,8 @@ function bindPanelEvents(){
 
   const btnNuevoGasto = document.getElementById('btnNuevoGasto');
   if(btnNuevoGasto) btnNuevoGasto.addEventListener('click', ()=>openGastoModal(null));
+  const btnIngresarDinero = document.getElementById('btnIngresarDinero');
+  if(btnIngresarDinero) btnIngresarDinero.addEventListener('click', ()=>openGastoModal(null,'ingreso'));
   panel.querySelectorAll('[data-open-gasto]').forEach(b=>b.addEventListener('click', ()=>openGastoModal(b.dataset.openGasto)));
 
   const btnNuevoPrestamoAdmin = document.getElementById('btnNuevoPrestamoAdmin');
@@ -8396,7 +8461,12 @@ function renderWorkerMode(){
           <div class="field"><label>Función que hiciste</label><select name="funcion">${todosLosRoles().map(r=>`<option value="${r}">${r}</option>`).join('')}</select></div>
           <div class="field"><label>Fecha</label><input type="date" name="fecha" value="${todayStr()}"></div>
         </div>
-        <div class="field"><label>Descripción</label><textarea name="descripcion" placeholder="Qué hiciste, para qué evento…"></textarea></div>
+        <div class="field" style="margin-top:-6px;">
+          <button type="button" class="btn ghost small" id="btnWMasDias">+ Sumar otro día (misma función)</button>
+          <div id="wMasDias" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;"></div>
+          <div id="wMasDiasHint" class="section-hint" style="display:none; margin-top:6px;"></div>
+        </div>
+        <div class="field"><label>Descripción</label><textarea name="descripcion" placeholder="Qué hiciste, para qué evento… (vale para todos los días marcados)"></textarea></div>
 
         <div class="checkline"><input type="checkbox" name="fueraAsuncion" id="wFueraAsuncion"><label for="wFueraAsuncion">¿El evento fue fuera de Asunción?</label></div>
 
@@ -8481,16 +8551,40 @@ function renderWorkerMode(){
   const wTragosExtraWrap = document.getElementById('wTragosExtraWrap');
   wTragosExtraChk.addEventListener('change', ()=>{ wTragosExtraWrap.style.display = wTragosExtraChk.checked ? '' : 'none'; });
 
+  // varios días con la misma función: la fecha del selector + las que se sumen acá
+  let wDiasExtra = [];
+  const wMasDias = document.getElementById('wMasDias');
+  const wMasDiasHint = document.getElementById('wMasDiasHint');
+  function pintarMasDias(){
+    wMasDias.innerHTML = wDiasExtra.map((f,i)=>`<span style="display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border:1px solid var(--ink-3); border-radius:999px; font-size:0.85rem;">${fmtDate(f)} <button type="button" data-wdia-del="${i}" style="background:none;border:0;color:inherit;cursor:pointer;font-size:1rem;line-height:1;" aria-label="Quitar día">×</button></span>`).join('');
+    wMasDias.querySelectorAll('[data-wdia-del]').forEach(b=>b.addEventListener('click', ()=>{ wDiasExtra.splice(Number(b.dataset.wdiaDel),1); pintarMasDias(); }));
+    wMasDiasHint.style.display = wDiasExtra.length ? '' : 'none';
+    if(wDiasExtra.length) wMasDiasHint.textContent = 'Días marcados: elegí otra fecha y tocá "+ Sumar otro día", o tocá "Agregar a mi lista" y también se carga la fecha que esté en el selector. Todos con esta función y esta descripción. Las horas y tragos adicionales, si los marcás, van solo en el primer día.';
+  }
+  document.getElementById('btnWMasDias').addEventListener('click', ()=>{
+    const f = form.fecha.value;
+    if(!f){ alert('Elegí primero una fecha.'); return; }
+    // la fecha elegida pasa a la lista de días marcados; después elegís otra fecha en el selector
+    if(wDiasExtra.includes(f)){ alert('Ese día ya está marcado.'); return; }
+    wDiasExtra.push(f); wDiasExtra.sort();
+    pintarMasDias();
+  });
+
   document.getElementById('btnWorkerAgregar').addEventListener('click', ()=>{
     const nombre = form.nombre.value.trim();
     if(!nombre){ document.getElementById('workerError').style.display = 'block'; return; }
-    workerEntries.push({
-      nombre, funcion: form.funcion.value,
-      fecha: form.fecha.value, descripcion: form.descripcion.value.trim(),
-      fueraAsuncion: form.fueraAsuncion.checked,
-      horasExtra: wHorasExtraChk.checked ? (Number(form.horasExtra.value)||0) : 0,
-      tragosExtra: wTragosExtraChk.checked ? (Number(form.tragosExtra.value)||0) : 0,
-      bartenders: wTragosExtraChk.checked ? (Number(form.bartenders.value)||1) : 1,
+    // días: los sumados con "+ Sumar otro día" más la fecha que quedó en el selector (si no está repetida)
+    const fechas = [...new Set([...wDiasExtra, form.fecha.value].filter(Boolean))].sort();
+    if(!fechas.length){ alert('Elegí al menos una fecha.'); return; }
+    fechas.forEach((fecha,idx)=>{
+      workerEntries.push({
+        nombre, funcion: form.funcion.value,
+        fecha, descripcion: form.descripcion.value.trim(),
+        fueraAsuncion: form.fueraAsuncion.checked,
+        horasExtra: (idx===0 && wHorasExtraChk.checked) ? (Number(form.horasExtra.value)||0) : 0,
+        tragosExtra: (idx===0 && wTragosExtraChk.checked) ? (Number(form.tragosExtra.value)||0) : 0,
+        bartenders: (idx===0 && wTragosExtraChk.checked) ? (Number(form.bartenders.value)||1) : 1,
+      });
     });
     renderWorkerMode();
   });
